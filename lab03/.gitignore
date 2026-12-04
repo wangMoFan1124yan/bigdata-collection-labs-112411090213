@@ -1,0 +1,19 @@
+# 原始数据目录：含真实邮件正文、验证码、登录态 Cookie —— 绝不提交
+private_data/
+attachments/
+attachments_playwright/
+
+# 登录态 / 凭据
+.qq_state.json
+*storage_state*.json
+auth.json
+.env
+config.ini
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# 临时
+*.tmp
