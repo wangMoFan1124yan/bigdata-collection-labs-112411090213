@@ -185,7 +185,7 @@ scrapy crawl tangshi -O data/tangshi_list.csv \
 - 建表执行结果；已有表是否保留：`CREATE TABLE IF NOT EXISTS tangshi (...) CHARACTER SET utf8mb4` 执行成功。库中 `houseinfo`、`quote` 是课程原有表，全程**未做任何改动**（最终仍是 498 条和 300 条）。`tangshi` 表由本实验创建（建表前该库只有前两张表）。
 - 表中id的作用：`id INT PRIMARY KEY AUTO_INCREMENT` 自动递增列，作为主键唯一标识每一行。INSERT 时不用自己填，由 MySQL 自动分配；它同时决定了"最后 10 条"可以用 `ORDER BY id DESC LIMIT 10` 取出来。
 
-**截图：** 配置（密码打码）、建表及本轮入库前条数 → `images/10_mysql_config.png`、`images/11_prepare_db.png`
+**截图：** 配置（密码打码）、建表及当前条数记录（仅供参考） → `images/10_mysql_config.png`、`images/11_prepare_db.png`
 
 【插入截图：images/10_mysql_config.png】
 
@@ -237,6 +237,7 @@ scrapy crawl tangshi -O data/tangshi_mysql.json \
 - 本轮新增条数：**10**
 - 本轮JSON路径和条数：`data/tangshi_mysql.json`，**10** 条
 - 最后10条数据库记录与JSON是否逐字段一致：**是**。核对代码把两边都按 `(name, author, content)` 组成元组后 `sorted()` 再比较，排序是为了消除请求完成顺序带来的影响；断言 `sorted(db_rows) == sorted(json_rows)` 通过。
+- **核对单元的幂等性说明**：`实验核对.ipynb` 的第 5 个单元采用"最终状态核对"——只校验表内最后 10 条与本轮 JSON 逐字段一致，**不用**"入库后 − 入库前 == 10"作为断言。原因是爬虫在 Notebook 之外单独运行，若直接在 Notebook 里 Restart & Run All，前后计数相同（都是 10），增量断言会误报失败；幂等写法使整本 Notebook 可反复运行而不报错。本轮真实新增 10 条以 `logs/phase4.log` 的 `item_scraped_count: 10` 为准。
 - 是否出现ERROR或弃用警告，分别怎样处理：
   - **ERROR：0 条。** 四个阶段的日志中，Scrapy ERROR 级别的日志条数均为 0（`logs/phase*.log`）。注意用 grep 搜 "ERROR" 会命中统计块里 `HttpErrorMiddleware` 这个**类名**，那不是错误日志，判断真实错误要按 Scrapy 日志格式 `[scrapy.xxx] ERROR:` 匹配。
   - **弃用警告：** 指导书已预告 Scrapy 2.19 会对管道方法的 `spider` 参数显示 `ScrapyDeprecationWarning`。本轮 `logs/phase4.log` 中出现 3 条（`open_spider` / `close_spider` / `process_item` 各一条），内容为"requires a spider argument, this is deprecated"。这是**警告不是失败**：爬虫正常结束（`finish_reason: finished`）、`item_scraped_count: 10`、入库 10 条、逐字段核对通过，课程环境当前仍能运行，所以我**按指导书保留教材写法**，没有为了消除警告而改成 `from_crawler()`。同时我也没有借这条警告掩盖任何真实问题——连接、SQL、字段错误的排查是分开做的（见下一节）。
