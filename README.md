@@ -68,6 +68,39 @@ lab02/
 - 逐字段比对数据库与 CSV：不一致 **0** 处；独立重跑新增 **0** 条
 - 防重复两层：Python 侧 `set` 去重 + 数据库侧 `uniq_houseinfo` 联合唯一索引（8 个业务字段，`Non_unique=0`）
 
+## Lab 4 提交内容
+
+```text
+lab04/
+├── 实验核对.ipynb          回读 CSV/JSON + 连接 MySQL 逐字段核对（5 个单元，已实际执行，保留真实输出）
+├── 实验报告-Scrapy版.md    实验报告（四阶段填写，配图 17 张）
+├── images/                 报告配图 17 张（真实截图，代码取自本目录工程文件）
+└── shici/                  Scrapy 工程（scrapy 命令的运行位置）
+    ├── scrapy.cfg
+    ├── data/
+    │   ├── tangshi_list.csv     第二阶段：列表页 10 条（name,author，utf-8-sig）
+    │   ├── tangshi_detail.json  第三阶段：10 条完整诗词（name,author,content）
+    │   └── tangshi_mysql.json   第四阶段：本轮入库导出的同一批 10 条
+    ├── logs/                    四个阶段的运行日志（phase1~4.log，各 1 轮运行）
+    └── shici/                   内层 Python 包
+        ├── items.py              ShiciItem：name / author / content / url
+        ├── settings.py           ROBOTSTXT_OBEY=False / ITEM_PIPELINES / MySQL 连接参数
+        ├── pipelines.py          MySQLPipeline：参数化 INSERT + 逐条 commit
+        └── spiders/tangshi.py    列表解析 + 详情 Request + 正文提取
+```
+
+### Lab 4 关键结果
+
+- 数据来源：<http://www.bspider.top/gushiwen/ts>（教材练习站点，状态码 200）
+- 列表定位：`//div[@class='typecont']/span`，页面共 320 个节点，取前 10 首
+- 名称 `a/text()`；作者 `text()`（是 `span` 的直接文本，在 `a` 标签之外）；链接 `a/@href`
+- 正文：`string(//div[@class='contson'])`——必须用 `string(...)` 才能拿到 `<br>` 两侧的完整诗句
+- 列表 CSV：10 条，两列无缺失，10 个不同名称
+- 详情 JSON：10 条完整诗词，`name/author/content` 三字段均非空
+- MySQL：入库前 **0** 条 → 入库后 **10** 条，本轮新增 **10** 条，与 JSON **逐字段一致**
+- 四个阶段日志中**真实 ERROR 级别日志均为 0 条**
+- 数据库密码已按要求打码为 `******`
+
 ## Lab 3 提交内容
 
 ```text
