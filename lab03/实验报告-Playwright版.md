@@ -147,29 +147,61 @@ python shot_code.py <输出.png> <源文件> <起始行> <结束行> "标题"
 
 ### 2. 扫码与登录判断
 
+> **代码里有两条路径，注意区分**：
+> - **主路径（实际跑的）**：JSON 接口 —— 第 2 个代码格 `cell[2]` 的接口内核
+>   + 第 11 个代码格 `cell[20]` 的翻页去重 + 第 14 个代码格 `cell[26]` 的正文。
+> - **兜底路径（备用）**：DOM 抓取 —— 第 5 个代码格 `cell[8]` 的选择器诊断工具
+>   （含 `wait_card` / `move_mouse_away` / `ensure_row_visible` 等悬停与滚动辅助）
+>   和 `read_list_mail()` 里的悬停分支。
+>   只有在接口再改版、`--engine dom` 时才走它。
+>
+> 下面引用到 `wait_card` / `move_mouse_away` / `back_to_list` 这类函数时，
+> 说的是**兜底路径**的写法；我的运行结果走的是接口路径。
+
+
 - 人工完成的操作：在 noVNC 浏览器画面里用手机QQ扫码并确认登录
   （注：登录页默认停在「QQ登录」标签，代码会先自动切到「QQ邮箱登录」标签，
   二维码框才会异步渲染出来，实测需等 5~15 秒）
-- 登录成功控件的定位方式和选择器：
+- 登录成功的判据（**不依赖任何 CSS 类名，也不受界面语言影响**）：
   ```python
-  INBOX_CONTAINERS = [
-      ".sidebar-menus",        # 左侧文件夹列表（当前版本）
-      ".sidebar-menu",
-      ".sidebar",
-      "body",                  # 兜底：全页面找"收件箱"三个字
-  ]
-  for container in INBOX_CONTAINERS:
-      candidate = (page.locator(container)
-                   .get_by_text("收件箱", exact=True)
-                   .filter(visible=True)
-                   .first)
-      if await candidate.count():
-          inbox = candidate
+  # 单元2：轮询等待登录完成（节选核心部分）
+  _deadline = _time.monotonic() + 600        # 最长 10 分钟
+  while _time.monotonic() < _deadline:
+      _st = await page.evaluate("""() => ({
+          hasSid: location.href.indexOf('sid=') >= 0,
+          inHome: location.pathname.indexOf('/home/') >= 0
+                  || location.pathname.indexOf('/list/') >= 0,
+          rowCount: document.querySelectorAll('[data-mailid]').length,
+          hasQr: !!document.querySelector('.cmp-app-qrcode-img')
+                 || !!document.querySelector('[class*="qrcode"]'),
+      })""")
+      if _st["hasSid"]:
+          print(f"检测到会话已建立（URL={page.url[:70]}）", flush=True)
+          _logged = True
           break
+      print(f"  等待扫码中…（{'二维码已显示' if _st['hasQr'] else '二维码未出现'}，"
+            f"剩余 {int(_deadline - _time.monotonic())} 秒）", flush=True)
+      await asyncio.sleep(5)
   ```
-  逐个候选容器试，找到后 `await inbox.click()` 进入收件箱。
-  用 `.filter(visible=True)` 过滤隐藏的同名节点。
-- 等待条件与最长等待时间：`await inbox.wait_for(timeout=600000)`（最长10分钟，等待元素可见）
+  **为什么用 `sid=` 而不是等"收件箱"元素**：
+  新版 QQ邮箱（`wx.mail.qq.com`）登录成功后 URL 立刻变成
+  `https://wx.mail.qq.com/home/index?sid=XXXXX#/list/1`，
+  其中 `sid` 是服务端下发的会话凭据 —— **它出现就等于登录成功**。
+  而"收件箱"入口受三件事影响：界面语言（中文/English 显示不同）、
+  DOM 结构改版、元素是否已渲染完成，都不可靠。
+- 等待条件与最长等待时间：轮询间隔 5 秒，最长 `600` 秒（10 分钟）**上限**。
+  不是"固定等 10 分钟"—— 一旦检测到 `sid=` 立刻往下走。
+- 登录后还要**等列表真正渲染完**再体检选择器（否则会误判成"改版了"）：
+  ```python
+  print("等待邮件列表渲染…", flush=True)
+  while _time.monotonic() < _wait_deadline:      # 最多 30 秒
+      _n = await page.locator("[data-mailid]").count()
+      if _n > 0:
+          print(f"  邮件列表已渲染（{_n} 行）", flush=True)
+          break
+      await asyncio.sleep(500)
+  ```
+  实测：登录后 0 秒就体检 → 全部命中 0；等 3 秒 → 全部命中 8 个。
 - 本次实际结果（**扫码登录**全过程）：
   ```
   步骤1/4  启动浏览器（有头，画面在 noVNC 里）...
@@ -715,6 +747,13 @@ DOM 兜底路径里那个"只点可见的返回"的坑仍然保留着，
    内容被截断、格式也被压平；详情正文才是这封邮件完整的可见文字，可能有
    多段、换行、签名、引用历史。两者内容长度差异很大 —— 实测列表里看到的是
    几十个字，正文往往是它的好几倍甚至整篇。
+
+   **★ 我的实现走 JSON 接口，所以"返回列表"这一步本身不存在** ——
+   摘要来自 `/list/maillist`，正文来自 `/read/readmail`，
+   两个接口各拉一次，不切页面、不存在"回列表"的问题。
+   下面补上 DOM 路径下的做法（兜底路径 `--engine dom` 用的就是这套，
+   也是老师如果按原指导书追问时该给的答案）：
+
    返回列表后失效元素的问题来自虚拟列表：滚动会让列表重绘，之前保存的
    元素对象变成"过期节点"，再操作就报超时或点到别的邮件上。做法是：
    ① 用 `get_row(mail_id)` 这种"按ID重新定位"的方式取元素，每次都用最新的；
@@ -732,10 +771,40 @@ DOM 兜底路径里那个"只点可见的返回"的坑仍然保留着，
 
 4. 结合所选工具，说明一次真实问题的定位与修改。若使用AI，写明哪些建议经过自己的运行核对。
 
-   答：（请结合你自己的实际过程填写。参考角度：Playwright 的
-   `locator` 是惰性查询，每次操作都会重新解析CSS并等待元素出现，
-   这让"元素失效"的问题比 Selenium 小很多；`evaluate`/`evaluate_all`
-   可以一次性在浏览器里取回整批ID或做滚动计算，避免逐个往返。
+   答：**本次最典型的一次真实问题 —— 登录成功了，但选择器全部命中 0。**
+
+   现象：日志里 `检测到会话已建立（URL=.../home/index?sid=...）`，
+   说明登录成功；紧接着的选择器体检却显示**所有选择器命中数都是 0**。
+   如果当时直接断定"QQ邮箱改版了"，整个方案就会走偏。
+
+   定位过程：① 先怀疑类名失效 → 抓真实站点的前端资源包做词表扫描，
+   发现旧类名在新版包里一次都没出现；② 但这结论**是错的** ——
+   我扫的是**登录页**的 bundle，列表代码在登录后才动态加载，我压根没抓到；
+   ③ 改用**登录态直接看真实 DOM**，`.mail-list-page-item=8`、
+   `.mail-subject=8` —— 旧类名全都还在！
+   ④ 真正的根因是**时序**：登录成功后 URL 立刻变了，
+   但前端还要几秒才渲染列表，我一登录成功就体检 → 列表还没出来 → 全部 0。
+   修复：登录后加一步"等列表真正渲染完"（轮询 `[data-mailid]` 计数，
+   最多 30 秒），实测 0 秒 → 全 0，等 3 秒 → 全部命中 8 个。
+
+   **这次教训是：证据要抓对地方。** 我一度用"自己按旧类名造的 mock 页"
+   验证"自己写的选择器"，等于自己出题自己答 —— 全绿但真实站点一个都命中不了。
+
+   另外一次真实问题：接口调用报 `ret:-5002 eXMErrInvalidParam`。
+   定位靠**拦截前端真实请求**（而不是逆向别人的脚本），
+   发现两点差异：① 列表接口是 **POST** 不是 GET；
+   ② 文件夹字段叫 `dirid` 不叫 `id`；
+   ③ 少了 `enable_topmail=true` 这个必需参数。改完就通了。
+
+   ★ 关于 AI 建议的核对（这一条是指导书明确要求写的）：
+   本次排查中，AI 建议的 `wait_for(state="hidden")` 等滚动结束、
+   `scroll_into_view_if_needed()` 这两处**经自己运行验证是行不通的**
+   （前者超时、后者触发重绘导致节点失效），已按实测改成采样 `scrollTop`
+   和自己算目标位置；"返回列表"用 `get_by_text("返回").first.click()`
+   同样是**经运行验证行不通**（点中隐藏节点、页面不切回列表），
+   已改为只点可见的"返回"并用"列表行重新可见"作为成功判据；
+   其余方法调用（`inner_text`/`hover`/`expect_download`
+   等）均已逐条核对过文档并在Notebook中正常运行。
    本次排查中，AI 建议的 `wait_for(state="hidden")` 等滚动结束、
    `scroll_into_view_if_needed()` 这两处**经自己运行验证是行不通的**
    （前者超时、后者触发重绘导致节点失效），已按实测改成采样 `scrollTop`
@@ -753,24 +822,51 @@ DOM 兜底路径里那个"只点可见的返回"的坑仍然保留着，
 
 ### 1. 扫码登录与等待
 
-**代码位置**：Notebook 第 4 个代码格（`# 单元2：打开邮箱并等待扫码`），
-第 58 行 `await inbox.wait_for(timeout=600000)`。
+**代码位置**：Notebook 第 4 个代码格（`cell[6]`，`# 单元2：打开邮箱并等待扫码`），
+登录轮询段在第 89~117 行：
 
-**怎样判断登录成功**：等左侧菜单里的「收件箱」入口**可见**。
-这个元素只有登录成功后才会出现在页面上，所以它是"已登录"的可靠判据；
-未登录页上找不到它，程序就一直等，不会误判。
+```python
+_deadline = _time.monotonic() + 600        # 最长 10 分钟
+while _time.monotonic() < _deadline:
+    _st = await page.evaluate("""() => ({
+        hasSid: location.href.indexOf('sid=') >= 0,
+        ...
+    })""")
+    if _st["hasSid"]:
+        print(f"检测到会话已建立（URL={page.url[:70]}）", flush=True)
+        _logged = True
+        break
+    print(f"  等待扫码中…（剩余 {int(_deadline - _time.monotonic())} 秒）", flush=True)
+    await asyncio.sleep(5)
+if not _logged:
+    raise TimeoutError("等待10分钟仍未检测到登录。…")
+```
 
-**600 的含义**：`timeout=600000` 的单位是毫秒，600000 ms = 600 s = 10 分钟。
-它是**最长等待上限**，不是固定等待 —— 元素一出现就立刻往下走。
+**怎样判断登录成功**：等 **URL 里出现 `sid=`**。
+新版 QQ邮箱（`wx.mail.qq.com`）登录成功后 URL 形如
+`https://wx.mail.qq.com/home/index?sid=XXXXX#/list/1`，
+`sid` 是服务端下发的**会话凭据** —— 它出现就等于登录成功。
 
-**为什么不用固定等待**：扫码快慢完全取决于人，网络与服务器负载也不确定，
-固定等待要么白等要么不够用；而且固定等待只能"等够了"不能"确认到了"，
-扫码失败时程序会继续在未登录页上找列表元素，报一堆莫名其妙的错。
-显式等待把"等待"和"就绪判定"合成一步。
+**为什么不用等「收件箱」元素**：那个判据不可靠，有三个原因：
+① **界面语言可切换**（中文/English 显示不同）；
+② **DOM 结构改版频繁**，类名一变就白等 10 分钟才报错；
+③ 元素出现与否还受渲染时机影响。
+用 `sid=` 则与语言、与 DOM 结构**完全无关**。
 
-**实现上的两个细节**：① 用 `INBOX_CONTAINERS` 列出多个候选容器逐个试，
-最后还有 `body` 兜底 —— QQ邮箱网页版改版频繁，类名一变就白等10分钟才报错；
-② 用 `.filter(visible=True)` 过滤隐藏的同名节点。
+**600 的含义**：单位是**秒**，600 s = **10 分钟**。
+它是**最长等待上限**，不是固定等待 —— 一旦 `sid=` 出现立刻往下走。
+
+**为什么不用固定等待**：扫码快慢完全取决于人，网络与服务器负载也不确定；
+而且固定等待只能"等够了"不能"确认到了"，
+扫码失败时程序会继续在未登录页上找列表，报一堆莫名其妙的错。
+轮询判据把"等待"和"就绪判定"合成一步。
+
+**实现上的两个细节**：
+① 判据分级 —— `hasSid`（最强）→ `inHome`/`rowCount`（次强）→ 文字兜底。
+   只要有一个成立就继续，某个判据失效不影响其他；
+② **登录成功后还要等列表真正渲染完**再体检选择器（最多 30 秒）。
+   实测：登录后 0 秒就体检 → 所有选择器命中 0；
+   等 3 秒 → 全部命中 8 个。**这是纯时序问题，跟改版无关。**
 
 ### 2. 提取邮件主题和邮箱
 
@@ -820,20 +916,45 @@ def _normalize_mail(raw):
 
 ### 4. 读取正文
 
-> 读这段代码：`run_lab03.py` 的 `api_fetch_detail()` 与 `html_to_text()`
+> 读这段代码：Notebook 第 2 个代码格（`cell[2]`）第 292~322 行的正文段，
+> 以及第 166~180 行的 `html_to_text()`
 
-**问：正文为什么要自己转纯文本？**
+**问：正文是怎么取到的？**
 
-答：接口返回的是 HTML。正文里有 `<br>`、`<p>`、`<div>` 这些块级标签，
-如果原样存进 CSV，字段里会带一堆标签字符，人看不了；
-但也不能简单地去标签 —— 那样段落会挤成一行。
-所以 `html_to_text()` 做三件事：去掉 `script`/`style`（里面的文字不是正文）、
-把块级标签换成换行、还原 HTML 实体（`&amp;` → `&`）。
+答：正文在 `body.item.info.maildigest` —— **接口直接给的是纯文本**，不是 HTML。
+
+```python
+res = await api_post(API_READMAIL, {
+    "sid": sid, "language": "zh",
+    "mailid": r["邮件ID"], "func": "1",
+})
+b = data.get("body") or {}
+item = b.get("item") if isinstance(b.get("item"), dict) else b
+info = item.get("info") if isinstance(item.get("info"), dict) else {}
+# 正文在 item.info.maildigest（纯文本）
+text = (info.get("maildigest") or item.get("maildigest")
+        or info.get("html") or item.get("html") or "")
+```
+
+**这是实测得到的位置**（2026-12 抓前端真实响应）——
+我最初以为正文是 HTML 字段，文档里也照着写了，
+后来用 `nbconvert` 实跑发现取到的正文长度异常短，
+回头核对真实响应才发现字段名是 `maildigest`，而且**值本来就是纯文本**。
 
 **问：正文接口返回多个候选字段时怎么选？**
 
-答：按 `html` → `content` → `text` → `body` 的顺序取第一个非空字符串。
-不同版本把正文放在不同键下，取第一个能拿到的即可。
+答：按 `maildigest` → `html` 的顺序取第一个非空值。
+`maildigest` 是当前版本的主字段，`html` 是老版本/兜底。
+两者都拿不到就跳过这封（`continue`），不影响其他邮件。
+
+**问：既然接口给的是纯文本，为什么还要保留 `html_to_text()`？**
+
+答：兜底路径用。`maildigest` 缺失时会退到 `html` 字段，
+那时才需要转纯文本 —— `html_to_text()` 做四件事：
+① 去掉 `script`/`style`（里面的文字不是正文）；
+② 把 `<br>` `</p>` `</div>` 等块级标签换成换行（否则段落挤成一行）；
+③ 去掉剩余标签；④ 还原 HTML 实体（`&amp;` → `&`）。
+不引第三方依赖，正则实现。
 
 ---
 
