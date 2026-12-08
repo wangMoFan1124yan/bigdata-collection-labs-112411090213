@@ -1,0 +1,10 @@
+# Python
+__pycache__/
+*.pyc
+
+# Jupyter
+.ipynb_checkpoints/
+
+# 本地凭据（本实验不应出现，兜底排除）
+.env
+*.local_settings.py
